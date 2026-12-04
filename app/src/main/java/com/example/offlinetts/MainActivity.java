@@ -328,16 +328,16 @@ public class MainActivity extends Activity {
             return;
         }
 
-        String name = etFileName.getText().toString().trim();
-        if (name.isEmpty()) {
+        String rawName = etFileName.getText().toString().trim();
+        if (rawName.isEmpty()) {
             String timeStamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());
-            name = "Audio_" + timeStamp;
+            rawName = "Audio_" + timeStamp;
         }
-        name = name.replaceAll("[^a-zA-Z0-9._-]", "_");
+        final String finalName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
 
         tts.setSpeechRate(currentSpeed);
 
-        File tempFile = new File(getExternalFilesDir(null), name + ".wav");
+        File tempFile = new File(getExternalFilesDir(null), finalName + ".wav");
 
         HashMap<String, String> params = new HashMap<>();
         params.put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "SAVE_AUDIO");
@@ -345,7 +345,7 @@ public class MainActivity extends Activity {
         int res = tts.synthesizeToFile(text, params, tempFile.getAbsolutePath());
         if (res == TextToSpeech.SUCCESS) {
             tvStatus.setText("وضعیت: در حال تولید و انتقال فایل صوتی...");
-            mainHandler.postDelayed(() -> copyToMusicFolder(tempFile, name + ".wav"), 2500);
+            mainHandler.postDelayed(() -> copyToMusicFolder(tempFile, finalName + ".wav"), 2500);
         } else {
             Toast.makeText(this, "خطا در ایجاد فایل صوتی", Toast.LENGTH_SHORT).show();
         }
