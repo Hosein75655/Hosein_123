@@ -1,19 +1,18 @@
 package com.example.offlinetts;
 
-import android.app.Activity;
-import android.content.Intent;
+import android.content.ContentValues;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
-import android.speech.tts.Voice;
 import android.text.Editable;
-import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
@@ -26,509 +25,417 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AppCompatActivity;
+
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.Locale;
-import java.util.Set;
 
-public class MainActivity extends Activity implements TextToSpeech.OnInitListener {
-
-    private static final int CREATE_FILE_REQUEST_CODE = 4040;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-
-    private LinearLayout rootContainer;
-    private EditText etInputText;
-    private EditText etFileName;
-    private TextView tvWordCount;
-    private TextView tvStatus;
-    private Button btnPlayPreview;
-    private Button btnExportAudio;
+public class MainActivity extends AppCompatActivity {
 
     private TextToSpeech tts;
     private boolean isTtsReady = false;
-    private boolean isPlaying = false;
-    private float speechRate = 1.0f;
-    private float speechPitch = 1.0f;
 
-    private boolean isMainScreen = false;
-    private String textToProcess = "";
-    private Uri targetUserUri;
-    private File tempWavFile;
+    private LinearLayout loginLayout;
+    private LinearLayout mainLayout;
+
+    private EditText etInputText;
+    private EditText etFileName;
+    private TextView tvCharCount;
+    private TextView tvSpeedLabel;
+    private SeekBar sbSpeed;
+    private Button btnPreview;
+    private Button btnStop;
+    private Button btnClear;
+    private Button btnSaveAudio;
+    private TextView tvStatus;
+
+    private float currentSpeed = 1.0f;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private static final int COLOR_YELLOW = Color.parseColor("#FFD600");
+    private static final int COLOR_RED = Color.parseColor("#D50000");
+    private static final int COLOR_DARK_RED = Color.parseColor("#B71C1C");
+    private static final int COLOR_BG = Color.parseColor("#FFFDE7");
+    private static final int COLOR_TEXT_DARK = Color.parseColor("#212121");
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        ScrollView scrollView = new ScrollView(this);
-        scrollView.setFillViewport(true);
-        // تم پس‌زمینه زرد به قرمز حرفه‌ای
-        scrollView.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFFFFC107, 0xFFFF5722, 0xFFB71C1C}
-        ));
+        initTTS();
 
-        rootContainer = new LinearLayout(this);
-        rootContainer.setOrientation(LinearLayout.VERTICAL);
-        rootContainer.setGravity(Gravity.CENTER);
-        rootContainer.setPadding(dp(20), dp(20), dp(20), dp(20));
-
-        scrollView.addView(rootContainer, new ScrollView.LayoutParams(
+        LinearLayout rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        rootLayout.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        setContentView(scrollView);
+        rootLayout.setBackgroundColor(COLOR_BG);
 
-        renderLoginView();
-        initTextToSpeech();
+        buildLoginView();
+        buildMainView();
+
+        rootLayout.addView(loginLayout);
+        rootLayout.addView(mainLayout);
+
+        setContentView(rootLayout);
     }
 
-    private void initTextToSpeech() {
-        tts = new TextToSpeech(this, this);
+    private void initTTS() {
+        tts = new TextToSpeech(this, status -> {
+            if (status == TextToSpeech.SUCCESS) {
+                Locale persian = new Locale("fa", "IR");
+                int result = tts.setLanguage(persian);
+                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts.setLanguage(Locale.getDefault());
+                }
+                isTtsReady = true;
+            } else {
+                Toast.makeText(MainActivity.this, "خطا در بارگذاری موتور گفتار", Toast.LENGTH_SHORT).show();
+            }
+        });
+
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(String utteranceId) {
-                mainHandler.post(() -> {
-                    if ("TTS_PLAY".equals(utteranceId)) {
-                        isPlaying = true;
-                        if (btnPlayPreview != null) btnPlayPreview.setText("توقف پخش ⏹");
-                    }
-                });
+                mainHandler.post(() -> tvStatus.setText("وضعیت: در حال پخش یا ذخیره..."));
             }
 
             @Override
             public void onDone(String utteranceId) {
                 mainHandler.post(() -> {
-                    if ("TTS_PLAY".equals(utteranceId)) {
-                        isPlaying = false;
-                        if (btnPlayPreview != null) btnPlayPreview.setText("پیش‌شنوایی (پخش صدا) ▶");
+                    if ("PREVIEW".equals(utteranceId)) {
+                        tvStatus.setText("وضعیت: پایان پیش‌شنوایی");
+                    } else if ("SAVE_AUDIO".equals(utteranceId)) {
+                        tvStatus.setText("وضعیت: فایل با موفقیت ذخیره شد");
                     }
                 });
-
-                if ("TTS_SAVE".equals(utteranceId)) {
-                    copyTempFileToUserStorage();
-                }
             }
 
             @Override
             public void onError(String utteranceId) {
-                mainHandler.post(() -> {
-                    isPlaying = false;
-                    setExportLoading(false);
-                    if (btnPlayPreview != null) btnPlayPreview.setText("پیش‌شنوایی (پخش صدا) ▶");
-                    showToast("خطا در خواندن یا پردازش صوت!");
-                });
+                mainHandler.post(() -> tvStatus.setText("وضعیت: خطا در اجرای عملیات"));
             }
         });
     }
 
-    @Override
-    public void onInit(int status) {
-        if (status == TextToSpeech.SUCCESS) {
-            Locale persian = new Locale("fa", "IR");
-            int langResult = tts.setLanguage(persian);
+    private void buildLoginView() {
+        loginLayout = new LinearLayout(this);
+        loginLayout.setOrientation(LinearLayout.VERTICAL);
+        loginLayout.setGravity(Gravity.CENTER);
+        loginLayout.setPadding(dp(24), dp(24), dp(24), dp(24));
+        loginLayout.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
 
-            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts.setLanguage(Locale.getDefault());
-            }
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText("مبدل متن به گفتار");
+        tvTitle.setTextSize(26);
+        tvTitle.setTextColor(COLOR_RED);
+        tvTitle.setGravity(Gravity.CENTER);
+        tvTitle.setPadding(0, 0, 0, dp(8));
 
-            // انتخاب اولویت صدای آفلاین
-            Set<Voice> voices = tts.getVoices();
-            if (voices != null) {
-                for (Voice v : voices) {
-                    if (v.getLocale() != null && "fa".equalsIgnoreCase(v.getLocale().getLanguage())) {
-                        if (!v.isNetworkConnectionRequired()) {
-                            tts.setVoice(v);
-                            break;
-                        }
-                    }
-                }
-            }
-            isTtsReady = true;
-        } else {
-            showToast("راه‌اندازی موتور صوتی ناموفق بود!");
-        }
+        TextView tvSubtitle = new TextView(this);
+        tvSubtitle.setText("تبدیل سریع متن آفلاین به صوت");
+        tvSubtitle.setTextSize(14);
+        tvSubtitle.setTextColor(COLOR_TEXT_DARK);
+        tvSubtitle.setGravity(Gravity.CENTER);
+        tvSubtitle.setPadding(0, 0, 0, dp(32));
+
+        Button btnEnter = createStyledButton("ورود به برنامه", COLOR_YELLOW, COLOR_DARK_RED);
+        btnEnter.setOnClickListener(v -> {
+            loginLayout.setVisibility(View.GONE);
+            mainLayout.setVisibility(View.VISIBLE);
+        });
+
+        loginLayout.addView(tvTitle);
+        loginLayout.addView(tvSubtitle);
+        loginLayout.addView(btnEnter);
     }
 
-    // ==========================================
-    // ۱ و ۲. صفحه ورود زرد و قرمز
-    // ==========================================
-    private void renderLoginView() {
-        isMainScreen = false;
-        rootContainer.removeAllViews();
+    private void buildMainView() {
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
 
-        LinearLayout card = createCardLayout();
-        card.setGravity(Gravity.CENTER);
-        card.setPadding(dp(24), dp(36), dp(24), dp(36));
+        mainLayout = new LinearLayout(this);
+        mainLayout.setOrientation(LinearLayout.VERTICAL);
+        mainLayout.setPadding(dp(20), dp(20), dp(20), dp(20));
+        mainLayout.setVisibility(View.GONE);
 
-        TextView iconTv = new TextView(this);
-        iconTv.setText("🎙️");
-        iconTv.setTextSize(48);
-        iconTv.setGravity(Gravity.CENTER);
-        card.addView(iconTv);
+        TextView tvHeader = new TextView(this);
+        tvHeader.setText("تبدیل متن به فایل صوتی");
+        tvHeader.setTextSize(20);
+        tvHeader.setTextColor(COLOR_RED);
+        tvHeader.setGravity(Gravity.CENTER);
+        tvHeader.setPadding(0, dp(8), 0, dp(16));
+        mainLayout.addView(tvHeader);
 
-        TextView title = new TextView(this);
-        title.setText("صدا ساز هوشمند");
-        title.setTextSize(28);
-        title.setTextColor(0xFFB71C1C);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
-        title.setPadding(0, dp(10), 0, dp(4));
-        card.addView(title);
-
-        TextView subTitle = new TextView(this);
-        subTitle.setText("تبدیل حرفه‌ای متن به فایل صوتی آفلاین");
-        subTitle.setTextSize(14);
-        subTitle.setTextColor(0xFF616161);
-        subTitle.setGravity(Gravity.CENTER);
-        subTitle.setPadding(0, 0, 0, dp(30));
-        card.addView(subTitle);
-
-        Button btnEnter = createModernButton("ورود به برنامه  ➜", 0xFFD32F2F, Color.WHITE);
-        btnEnter.setOnClickListener(v -> renderMainView());
-        card.addView(btnEnter, matchWidth());
-
-        rootContainer.addView(card, matchWidth());
-    }
-
-    // ==========================================
-    // ۳ و ۴ و ۵. صفحه اصلی با تمام امکانات
-    // ==========================================
-    private void renderMainView() {
-        isMainScreen = true;
-        rootContainer.removeAllViews();
-
-        LinearLayout card = createCardLayout();
-        card.setPadding(dp(20), dp(20), dp(20), dp(20));
-
-        TextView header = new TextView(this);
-        header.setText("متن خود را بنویسید");
-        header.setTextSize(20);
-        header.setTextColor(0xFFB71C1C);
-        header.setTypeface(Typeface.DEFAULT_BOLD);
-        header.setGravity(Gravity.RIGHT);
-        card.addView(header, matchWidth());
-
-        // کادر متن در میانه صفحه (مشخصه ۴)
         etInputText = new EditText(this);
-        etInputText.setHint("متن فارسی یا انگلیسی دلخواه خود را در اینجا بنویسید یا الصاق (Paste) کنید...");
-        etInputText.setHintTextColor(0xFF9E9E9E);
-        etInputText.setTextColor(0xFF212121);
-        etInputText.setTextSize(16);
-        etInputText.setGravity(Gravity.TOP | Gravity.RIGHT);
-        etInputText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        etInputText.setMinLines(6);
-        etInputText.setPadding(dp(14), dp(14), dp(14), dp(14));
+        etInputText.setHint("متن مورد نظر خود را اینجا وارد کنید...");
+        etInputText.setLines(5);
+        etInputText.setGravity(Gravity.TOP | Gravity.START);
+        etInputText.setPadding(dp(12), dp(12), dp(12), dp(12));
+        etInputText.setBackground(createBoxDrawable(Color.WHITE, COLOR_RED, 2, 8));
+        etInputText.setTextColor(COLOR_TEXT_DARK);
+        mainLayout.addView(etInputText);
 
-        GradientDrawable inputBg = new GradientDrawable();
-        inputBg.setColor(0xFFF5F5F5);
-        inputBg.setCornerRadius(dp(14));
-        inputBg.setStroke(dp(1), 0xFFFFCA28);
-        etInputText.setBackground(inputBg);
-
-        LinearLayout.LayoutParams etParams = matchWidth();
-        etParams.topMargin = dp(12);
-        card.addView(etInputText, etParams);
-
-        // آمار شمارش کلمات و حروف + دکمه پاکسازی
-        LinearLayout statsRow = new LinearLayout(this);
-        statsRow.setOrientation(LinearLayout.HORIZONTAL);
-        statsRow.setPadding(0, dp(6), 0, dp(12));
-
-        Button btnClear = new Button(this);
-        btnClear.setText("پاک کردن");
-        btnClear.setTextSize(12);
-        btnClear.setTextColor(0xFFD32F2F);
-        btnClear.setBackgroundColor(Color.TRANSPARENT);
-        btnClear.setOnClickListener(v -> etInputText.setText(""));
-        statsRow.addView(btnClear);
-
-        tvWordCount = new TextView(this);
-        tvWordCount.setText("تعداد حروف: ۰  |  کلمات: ۰");
-        tvWordCount.setTextColor(0xFF757575);
-        tvWordCount.setTextSize(12);
-        tvWordCount.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams tvCountParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
-        statsRow.addView(tvWordCount, tvCountParams);
-
-        card.addView(statsRow, matchWidth());
+        tvCharCount = new TextView(this);
+        tvCharCount.setText("تعداد حروف: 0 | تعداد کلمات: 0");
+        tvCharCount.setTextSize(12);
+        tvCharCount.setTextColor(Color.GRAY);
+        tvCharCount.setPadding(0, dp(6), 0, dp(14));
+        mainLayout.addView(tvCharCount);
 
         etInputText.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
-                updateTextStats(s.toString());
+                updateTextCounts(s.toString());
             }
+
             @Override
             public void afterTextChanged(Editable s) {}
         });
 
-        // تنظیمات سرعت خواندن
-        TextView speedLabel = new TextView(this);
-        speedLabel.setText("سرعت خواندن گوینده:");
-        speedLabel.setTextSize(13);
-        speedLabel.setTextColor(0xFF424242);
-        speedLabel.setGravity(Gravity.RIGHT);
-        card.addView(speedLabel, matchWidth());
+        etFileName = new EditText(this);
+        etFileName.setHint("نام فایل خروجی (اختیاری)");
+        etFileName.setSingleLine(true);
+        etFileName.setPadding(dp(12), dp(10), dp(12), dp(10));
+        etFileName.setBackground(createBoxDrawable(Color.WHITE, COLOR_YELLOW, 2, 8));
+        etFileName.setTextColor(COLOR_TEXT_DARK);
+        mainLayout.addView(etFileName);
 
-        SeekBar speedBar = new SeekBar(this);
-        speedBar.setMax(20);
-        speedBar.setProgress(10); // پیش‌فرض ۱.۰
-        speedBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        tvSpeedLabel = new TextView(this);
+        tvSpeedLabel.setText("سرعت خواندن: 1.0x");
+        tvSpeedLabel.setTextColor(COLOR_TEXT_DARK);
+        tvSpeedLabel.setPadding(0, dp(14), 0, dp(4));
+        mainLayout.addView(tvSpeedLabel);
+
+        sbSpeed = new SeekBar(this);
+        sbSpeed.setMax(20);
+        sbSpeed.setProgress(10);
+        sbSpeed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                speechRate = Math.max(0.4f, progress / 10.0f);
-                if (tts != null) tts.setSpeechRate(speechRate);
+                float val = 0.5f + (progress / 20.0f) * 1.5f;
+                currentSpeed = Math.round(val * 10.0f) / 10.0f;
+                tvSpeedLabel.setText("سرعت خواندن: " + currentSpeed + "x");
             }
+
             @Override
             public void onStartTrackingTouch(SeekBar seekBar) {}
+
             @Override
             public void onStopTrackingTouch(SeekBar seekBar) {}
         });
-        card.addView(speedBar, matchWidth());
+        mainLayout.addView(sbSpeed);
 
-        // کادر نام فایل صوتی
-        etFileName = new EditText(this);
-        etFileName.setHint("نام فایل صوتی خروجی (مثلاً: voice_audio)");
-        etFileName.setHintTextColor(0xFFAAAAAA);
-        etFileName.setTextColor(0xFF212121);
-        etFileName.setTextSize(14);
-        etFileName.setText("speech_audio");
-        etFileName.setSingleLine(true);
-        etFileName.setGravity(Gravity.RIGHT);
-        etFileName.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout playControls = new LinearLayout(this);
+        playControls.setOrientation(LinearLayout.HORIZONTAL);
+        playControls.setGravity(Gravity.CENTER);
+        playControls.setPadding(0, dp(12), 0, dp(12));
 
-        GradientDrawable nameBg = new GradientDrawable();
-        nameBg.setColor(0xFFFAFAFA);
-        nameBg.setCornerRadius(dp(10));
-        nameBg.setStroke(dp(1), 0xFFE0E0E0);
-        etFileName.setBackground(nameBg);
+        btnPreview = createStyledButton("پیش‌شنوایی", COLOR_YELLOW, COLOR_DARK_RED);
+        btnStop = createStyledButton("توقف", COLOR_RED, Color.WHITE);
+        btnClear = createStyledButton("پاک کردن", Color.LTGRAY, COLOR_TEXT_DARK);
 
-        LinearLayout.LayoutParams nameParams = matchWidth();
-        nameParams.topMargin = dp(14);
-        nameParams.bottomMargin = dp(14);
-        card.addView(etFileName, nameParams);
+        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        btnParams.setMargins(dp(4), 0, dp(4), 0);
+        btnPreview.setLayoutParams(btnParams);
+        btnStop.setLayoutParams(btnParams);
+        btnClear.setLayoutParams(btnParams);
 
-        // دکمه پیش‌شنوایی (Play / Preview)
-        btnPlayPreview = createModernButton("پیش‌شنوایی (پخش صدا) ▶", 0xFFFFB300, 0xFF3E2723);
-        btnPlayPreview.setOnClickListener(v -> togglePlayPreview());
-        card.addView(btnPlayPreview, matchWidth());
+        playControls.addView(btnPreview);
+        playControls.addView(btnStop);
+        playControls.addView(btnClear);
+        mainLayout.addView(playControls);
 
-        View btnSpace = new View(this);
-        card.addView(btnSpace, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10)));
-
-        // کلید دریافت فایل صوتی (مشخصه ۵ و ۶)
-        btnExportAudio = createModernButton("دریافت فایل صوتی 💾", 0xFFD32F2F, Color.WHITE);
-        btnExportAudio.setOnClickListener(v -> startExportFlow());
-        card.addView(btnExportAudio, matchWidth());
-
-        tvStatus = new TextView(this);
-        tvStatus.setTextSize(13);
-        tvStatus.setTextColor(0xFF2E7D32);
-        tvStatus.setGravity(Gravity.CENTER);
-        tvStatus.setPadding(0, dp(12), 0, 0);
-        card.addView(tvStatus, matchWidth());
-
-        rootContainer.addView(card, matchWidth());
-    }
-
-    private void updateTextStats(String text) {
-        int charCount = text.length();
-        String trimmed = text.trim();
-        int wordCount = trimmed.isEmpty() ? 0 : trimmed.split("\\s+").length;
-        if (tvWordCount != null) {
-            tvWordCount.setText("تعداد حروف: " + charCount + "  |  کلمات: " + wordCount);
-        }
-    }
-
-    private void togglePlayPreview() {
-        String text = etInputText.getText().toString().trim();
-        if (text.isEmpty()) {
-            showToast("لطفاً ابتدا متنی بنویسید!");
-            return;
-        }
-
-        if (isPlaying) {
-            if (tts != null) tts.stop();
-            isPlaying = false;
-            btnPlayPreview.setText("پیش‌شنوایی (پخش صدا) ▶");
-            return;
-        }
-
-        if (tts != null && isTtsReady) {
-            tts.setSpeechRate(speechRate);
-            tts.setPitch(speechPitch);
-            Bundle params = new Bundle();
-            params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "TTS_PLAY");
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "TTS_PLAY");
-        }
-    }
-
-    private void startExportFlow() {
-        String text = etInputText.getText().toString().trim();
-        if (text.isEmpty()) {
-            showToast("لطفاً ابتدا متنی بنویسید!");
-            return;
-        }
-
-        if (!isTtsReady || tts == null) {
-            showToast("موتور صوتی در دسترس نیست!");
-            return;
-        }
-
-        textToProcess = text;
-        String fileName = etFileName.getText().toString().trim();
-        if (fileName.isEmpty()) {
-            fileName = "audio_tts";
-        }
-        if (!fileName.endsWith(".wav")) {
-            fileName += ".wav";
-        }
-
-        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("audio/wav");
-        intent.putExtra(Intent.EXTRA_TITLE, fileName);
-
-        try {
-            startActivityForResult(intent, CREATE_FILE_REQUEST_CODE);
-        } catch (Exception e) {
-            showToast("برنامه مدیریت فایل باز نشد!");
-        }
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-
-        if (requestCode == CREATE_FILE_REQUEST_CODE && resultCode == RESULT_OK && data != null) {
-            targetUserUri = data.getData();
-            if (targetUserUri != null) {
-                setExportLoading(true);
-                tempWavFile = new File(getCacheDir(), "final_voice.wav");
-
-                tts.setSpeechRate(speechRate);
-                tts.setPitch(speechPitch);
-
-                Bundle params = new Bundle();
-                params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "TTS_SAVE");
-
-                int res = tts.synthesizeToFile(textToProcess, params, tempWavFile, "TTS_SAVE");
-                if (res != TextToSpeech.SUCCESS) {
-                    setExportLoading(false);
-                    showToast("خطا در سنتز و ایجاد فایل صوت!");
-                }
-            }
-        }
-    }
-
-    private void copyTempFileToUserStorage() {
-        new Thread(() -> {
-            boolean success = false;
-            try (InputStream in = new FileInputStream(tempWavFile);
-                 OutputStream out = getContentResolver().openOutputStream(targetUserUri)) {
-                if (out != null) {
-                    byte[] buf = new byte[8192];
-                    int len;
-                    while ((len = in.read(buf)) != -1) {
-                        out.write(buf, 0, len);
-                    }
-                    out.flush();
-                    success = true;
-                }
-            } catch (Exception ignored) {
-                success = false;
-            }
-
-            final boolean saved = success;
-            mainHandler.post(() -> {
-                setExportLoading(false);
-                if (saved) {
-                    if (tvStatus != null) {
-                        tvStatus.setText("✓ فایل صوتی با موفقیت در پوشه ذخیره شد.");
-                    }
-                    showToast("فایل صوتی با موفقیت در پوشه ذخیره شد!");
-                } else {
-                    if (tvStatus != null) {
-                        tvStatus.setText("✗ ذخیره‌سازی ناموفق بود.");
-                    }
-                    showToast("خطا در ذخیره فایل!");
-                }
-            });
-        }).start();
-    }
-
-    private void setExportLoading(boolean loading) {
-        if (btnExportAudio != null) {
-            btnExportAudio.setEnabled(!loading);
-            btnExportAudio.setText(loading ? "در حال ایجاد فایل صوتی..." : "دریافت فایل صوتی 💾");
-        }
-        if (tvStatus != null && loading) {
-            tvStatus.setText("در حال تبدیل متن به گفتار و ذخیره‌سازی فایل...");
-        }
-    }
-
-    private LinearLayout createCardLayout() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setCornerRadius(dp(22));
-        bg.setElevation(dp(8));
-        card.setBackground(bg);
-        return card;
-    }
-
-    private Button createModernButton(String text, int bgColor, int textColor) {
-        Button btn = new Button(this);
-        btn.setText(text);
-        btn.setTextSize(16);
-        btn.setTextColor(textColor);
-        btn.setTypeface(Typeface.DEFAULT_BOLD);
-
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(bgColor);
-        bg.setCornerRadius(dp(18));
-        btn.setBackground(bg);
-        btn.setPadding(dp(18), dp(12), dp(18), dp(12));
-        return btn;
-    }
-
-    private LinearLayout.LayoutParams matchWidth() {
-        return new LinearLayout.LayoutParams(
+        btnSaveAudio = createStyledButton("دریافت فایل صوتی", COLOR_RED, COLOR_YELLOW);
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
         );
+        saveParams.setMargins(0, dp(6), 0, dp(16));
+        btnSaveAudio.setLayoutParams(saveParams);
+        mainLayout.addView(btnSaveAudio);
+
+        tvStatus = new TextView(this);
+        tvStatus.setText("وضعیت: آماده");
+        tvStatus.setTextColor(COLOR_TEXT_DARK);
+        tvStatus.setGravity(Gravity.CENTER);
+        tvStatus.setPadding(0, dp(4), 0, dp(24));
+        mainLayout.addView(tvStatus);
+
+        setupActions();
+    }
+
+    private void updateTextCounts(String text) {
+        int chars = text.length();
+        String trimmed = text.trim();
+        int words = trimmed.isEmpty() ? 0 : trimmed.split("\\s+").length;
+        tvCharCount.setText("تعداد حروف: " + chars + " | تعداد کلمات: " + words);
+    }
+
+    private void setupActions() {
+        btnPreview.setOnClickListener(v -> {
+            String text = etInputText.getText().toString().trim();
+            if (text.isEmpty()) {
+                Toast.makeText(this, "لطفاً ابتدا متنی بنویسید", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (!isTtsReady) {
+                Toast.makeText(this, "موتور صوتی هنوز آماده نیست", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            tts.setSpeechRate(currentSpeed);
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "PREVIEW");
+        });
+
+        btnStop.setOnClickListener(v -> {
+            if (tts != null && tts.isSpeaking()) {
+                tts.stop();
+                tvStatus.setText("وضعیت: متوقف شد");
+            }
+        });
+
+        btnClear.setOnClickListener(v -> {
+            etInputText.setText("");
+            etFileName.setText("");
+            tvStatus.setText("وضعیت: متن پاک شد");
+        });
+
+        btnSaveAudio.setOnClickListener(v -> saveTextToAudioFile());
+    }
+
+    private void saveTextToAudioFile() {
+        String text = etInputText.getText().toString().trim();
+        if (text.isEmpty()) {
+            Toast.makeText(this, "متنی برای تبدیل وجود ندارد", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!isTtsReady) {
+            Toast.makeText(this, "موتور صوتی آماده نیست", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        String name = etFileName.getText().toString().trim();
+        if (name.isEmpty()) {
+            String timeStamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(new Date());
+            name = "Audio_" + timeStamp;
+        }
+        name = name.replaceAll("[^a-zA-Z0-9._-]", "_");
+
+        tts.setSpeechRate(currentSpeed);
+
+        File tempFile = new File(getExternalFilesDir(null), name + ".wav");
+
+        HashMap<String, String> params = new HashMap<>();
+        params.put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "SAVE_AUDIO");
+
+        int res = tts.synthesizeToFile(text, params, tempFile.getAbsolutePath());
+        if (res == TextToSpeech.SUCCESS) {
+            tvStatus.setText("وضعیت: در حال تولید و انتقال فایل صوتی...");
+            mainHandler.postDelayed(() -> copyToMusicFolder(tempFile, name + ".wav"), 2500);
+        } else {
+            Toast.makeText(this, "خطا در ایجاد فایل صوتی", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void copyToMusicFolder(File srcFile, String outName) {
+        if (!srcFile.exists()) {
+            tvStatus.setText("وضعیت: فایل صوتی تولید نشد (توسط موتور پشتیبانی نشد)");
+            return;
+        }
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Audio.Media.DISPLAY_NAME, outName);
+                values.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
+                values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/OfflineTTS");
+
+                Uri uri = getContentResolver().insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (OutputStream out = getContentResolver().openOutputStream(uri);
+                         FileInputStream in = new FileInputStream(srcFile)) {
+                        byte[] buffer = new byte[4096];
+                        int read;
+                        while ((read = in.read(buffer)) != -1) {
+                            out.write(buffer, 0, read);
+                        }
+                    }
+                    tvStatus.setText("ذخیره شد در: Music/OfflineTTS/" + outName);
+                    Toast.makeText(this, "فایل در پوشه Music ذخیره شد", Toast.LENGTH_LONG).show();
+                }
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "OfflineTTS");
+                if (!dir.exists()) dir.mkdirs();
+                File dst = new File(dir, outName);
+
+                try (FileInputStream in = new FileInputStream(srcFile);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(dst)) {
+                    byte[] buffer = new byte[4096];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                }
+                tvStatus.setText("ذخیره شد: " + dst.getAbsolutePath());
+                Toast.makeText(this, "فایل صوتی ذخیره شد", Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception e) {
+            tvStatus.setText("خطا در انتقال فایل صوتی");
+        }
+    }
+
+    private Button createStyledButton(String text, int bgColor, int textColor) {
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setTextColor(textColor);
+        btn.setTextSize(15);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(10));
+        btn.setBackground(bg);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            btn.setElevation(dp(4));
+        }
+
+        btn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        return btn;
+    }
+
+    private GradientDrawable createBoxDrawable(int bgColor, int strokeColor, int strokeDp, int cornerDp) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(bgColor);
+        gd.setCornerRadius(dp(cornerDp));
+        gd.setStroke(dp(strokeDp), strokeColor);
+        return gd;
     }
 
     private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private void showToast(String msg) {
-        mainHandler.post(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (isMainScreen) {
-            if (tts != null) tts.stop();
-            renderLoginView();
-        } else {
-            super.onBackPressed();
-        }
+        float density = getResources().getDisplayMetrics().density;
+        return (int) (value * density + 0.5f);
     }
 
     @Override
     protected void onDestroy() {
         if (tts != null) {
-            try {
-                tts.stop();
-                tts.shutdown();
-            } catch (Exception ignored) {}
+            tts.stop();
+            tts.shutdown();
         }
         super.onDestroy();
     }
