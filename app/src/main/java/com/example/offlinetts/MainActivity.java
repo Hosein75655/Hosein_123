@@ -1,5 +1,6 @@
 package com.example.offlinetts;
 
+import android.app.Activity;
 import android.content.ContentValues;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -25,8 +26,6 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.appcompat.app.AppCompatActivity;
-
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.OutputStream;
@@ -35,7 +34,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends Activity {
 
     private TextToSpeech tts;
     private boolean isTtsReady = false;
